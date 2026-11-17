@@ -153,10 +153,10 @@ public:
     this->a = a;
     this->b = b;
 
-    normal = cp.norm;
-    penetration = cp.pen_depth;
-    ra = cp.pos_world - a->get_centre_of_mass();
-    rb = (b != nullptr) ? cp.pos_world - b->get_centre_of_mass()
+    normal = cp.normal;
+    penetration = cp.penetration;
+    ra = cp.position - a->get_centre_of_mass();
+    rb = (b != nullptr) ? cp.position - b->get_centre_of_mass()
                         : glm::vec3(0.0f);
 
     compute_jacobian();
@@ -278,7 +278,7 @@ public:
                           : glm::vec3(0.f);
     glm::vec3 rel_velocity = vel_b - vel_a;
 
-    compute_orthonormal_basis(normal, rel_velocity);
+    compute_orthonormal_basis(normal);
     compute_jacobian();
 
     for (int i = 0; i < 2; i++) {
@@ -335,21 +335,23 @@ public:
   inline int get_degree() const override { return 2; }
 
 private:
-  void compute_orthonormal_basis(glm::vec3 normal,
-                                 glm::vec3 relative_velocity) {
+  // Erin Catto (https://box2d.org/posts/2014/02/computing-a-basis/)
+  void compute_orthonormal_basis(glm::vec3 normal) {
 
-    glm::vec3 vt =
-        relative_velocity - glm::dot(relative_velocity, normal) * normal;
+    // Suppose normal has equal components and is a unit vector
+    // normal = {s, s, s}
+    // x^2 + y^2 + z^2 = 1 (unit vector definition)
+    // => 3s^2 = 1
+    // => s = sqrt(1/3) = 0.57735f
+    // => at least one of |x|,|y|,|z| MUST be >= 057735f
 
-    if (glm::length2(vt) > 1e-6f) {
-      // Align u with the sliding direction — most physically meaningful
-      u = glm::normalize(vt);
+    if (std::abs(normal.x) >= 0.57735f) {
+      u = glm::vec3(normal.y, -normal.x, 0.0f);
     } else {
-      // Body is nearly stationary — fall back to arbitrary basis
-      glm::vec3 ref = (std::abs(normal.x) < 0.57f) ? glm::vec3(1, 0, 0)
-                                                   : glm::vec3(0, 1, 0);
-      u = glm::normalize(glm::cross(normal, ref));
+      u = glm::vec3(0.0f, normal.z, -normal.y);
     }
+
+    u = glm::normalize(u);
     w = glm::normalize(glm::cross(normal, u));
   }
 
@@ -391,8 +393,60 @@ public:
 
 // reference animations:
 // https://create.roblox.com/docs/physics/mechanical-constraints
-class DistanceConstraint : public Constraint<1> {};
-class HingeConstraint : public Constraint<1> {};
+class DistanceConstraint : public Constraint<1> {
+public:
+  float length;
+  glm::vec3 offset_a, offset_b;
+  glm::vec3 pa, pb, ra, rb, normal;
+
+  // a maintains `length` distance away from b
+  DistanceConstraint(RigidBody *a, RigidBody *b, float length, glm::vec3 ra,
+                     glm::vec3 rb) {
+
+    ra = ra;
+    rb = rb;
+    pa = a->get_centre_of_mass() + ra;
+    pb = b->get_centre_of_mass() + rb;
+
+    glm::vec3 d = pb - pa;
+    glm::vec3 normal = d / glm::dot(d, d);
+  }
+
+private:
+  void compute_jacobian() override {
+    jacobian[0].va = -normal;
+    jacobian[0].wa = -glm::cross(ra, normal);
+    jacobian[0].vb = normal;
+    jacobian[0].wb = glm::cross(rb, normal);
+  }
+};
+
+/*
+// removes 3 translational & 2 rotational DOF (only rotates about one axis)
+class HingeConstraint : public Constraint<5> {
+
+private:
+  void compute_jacobian() override {
+    const glm::vec3 e[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    for (int i = 0; i < 3; i++) {
+      jacobian[i].va = -e[i];
+      jacobian[i].wa = glm::cross(e[i], ra);
+      jacobian[i].vb = e[i];
+      jacobian[i].wb = -glm::cross(e[i], rb);
+    }
+
+    const glm::vec3 axis_rows[2] = {glm::cross(t1, hb), glm::cross(t2, hb)};
+    for (int k = 0; k < 2; k++) {
+      Jacobian &j = jacobian[3 + k];
+      j.va = glm::vec3(0.0f);
+      j.wa = axis_rows[k];
+      j.vb = glm::vec3(0.0f);
+      j.wb = -axis_rows[k];
+    }
+  }
+};
+*/
+
 class BallSocketConstraint : public Constraint<1> {};
 class PrismaticConstraint : public Constraint<1> {};
 class CylindricalConstraint : public Constraint<1> {};

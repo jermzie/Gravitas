@@ -5,7 +5,7 @@ void ConstraintSolver::build_constraints(
 
   size_t total_points = 0;
   for (auto &manifold : contacts) {
-    total_points += manifold.num_points;
+    total_points += manifold.size;
   }
 
   // reserve up front - FrictionConstraint::contact_normal points into
@@ -18,7 +18,7 @@ void ConstraintSolver::build_constraints(
   // Build all contact constraints first so initial_closing_velocity
   // is sampled from pre-warmstart velocities for every contact.
   for (auto &m : contacts) {
-    for (size_t i = 0; i < m.num_points; i++) {
+    for (size_t i = 0; i < m.size; i++) {
       contact_constraints.emplace_back(m.a, m.b, m.contacts[i]);
     }
   }
@@ -27,9 +27,9 @@ void ConstraintSolver::build_constraints(
   // initial_closing_velocity for later contacts in the same manifold.
   size_t ci = 0;
   for (auto &m : contacts) {
-    for (size_t i = 0; i < m.num_points; i++) {
+    for (size_t i = 0; i < m.size; i++) {
       auto &cc = contact_constraints[ci++];
-      cc.impulse_accum[0] = m.contacts[i].norm_impulse;
+      cc.impulse_accum[0] = m.contacts[i].normal_impulse;
       cc.apply_impulse_mag(0, cc.impulse_accum[0]);
     }
   }
@@ -38,12 +38,12 @@ void ConstraintSolver::build_constraints(
   // the tangent basis reflects velocities already close to convergence.
   ci = 0;
   for (auto &m : contacts) {
-    for (size_t i = 0; i < m.num_points; i++) {
+    for (size_t i = 0; i < m.size; i++) {
       const auto &cp = m.contacts[i];
-      glm::vec3 ra = cp.pos_world - m.a->get_centre_of_mass();
+      glm::vec3 ra = cp.position - m.a->get_centre_of_mass();
       glm::vec3 rb =
-          m.b ? cp.pos_world - m.b->get_centre_of_mass() : glm::vec3(0.f);
-      friction_constraints.emplace_back(m.a, m.b, cp.norm, ra, rb,
+          m.b ? cp.position - m.b->get_centre_of_mass() : glm::vec3(0.f);
+      friction_constraints.emplace_back(m.a, m.b, cp.normal, ra, rb,
                                         &contact_constraints[ci++]);
       auto &fc = friction_constraints.back();
       fc.update_friction_clamping();
@@ -62,8 +62,8 @@ void ConstraintSolver::build_constraints(
 void ConstraintSolver::write_back(std::vector<Manifold> &manifolds) {
   size_t ci = 0, fi = 0;
   for (auto &m : manifolds) {
-    for (size_t i = 0; i < m.num_points; i++) {
-      m.contacts[i].norm_impulse = contact_constraints[ci].impulse_accum[0];
+    for (size_t i = 0; i < m.size; i++) {
+      m.contacts[i].normal_impulse = contact_constraints[ci].impulse_accum[0];
       m.contacts[i].tangent_impulse[0] =
           friction_constraints[fi].impulse_accum[0];
       m.contacts[i].tangent_impulse[1] =
@@ -79,13 +79,13 @@ void ConstraintSolver::solve_constraints(float dt) {
   // 1st pass : impulses
   for (int iter = 0; iter < NUM_ITERATIONS; iter++) {
 
-    for (auto &c : contact_constraints) {
-      c.resolve_impulse();
-    }
-
     for (auto &c : friction_constraints) {
       // Update clamp values
       c.update_friction_clamping();
+      c.resolve_impulse();
+    }
+
+    for (auto &c : contact_constraints) {
       c.resolve_impulse();
     }
   }
