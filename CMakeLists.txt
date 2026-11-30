@@ -6,6 +6,8 @@ if (POLICY CMP0141)
   set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<IF:$<AND:$<C_COMPILER_ID:MSVC>,$<CXX_COMPILER_ID:MSVC>>,$<$<CONFIG:Debug,RelWithDebInfo>:EditAndContinue>,$<$<CONFIG:Debug,RelWithDebInfo>:ProgramDatabase>>")
 endif()
 
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
 project(Gravitas LANGUAGES C CXX)
 
 find_package(assimp CONFIG REQUIRED)
@@ -47,7 +49,7 @@ target_link_libraries(gravitas PUBLIC
 # gravitas_demo: OpenGL sandbox app
 # ---------------------------------------------------------------------------
 add_executable(gravitas_demo
-  demo/main.cpp
+  demo/demo.cpp
   demo/third_party/stb_image.cpp
 )
 

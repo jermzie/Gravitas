@@ -35,9 +35,6 @@ private:
 
 public:
   float density;
-  float baumgarte_factor = 0.165f; // how-fast-positional-errors-get-corrected
-  float restitution_coeff = 0.0f;  // bounciness
-  float friction_coeff = 0.6f;     // friction
 
   void update_dynamic_xfrm() {
     dynamic_xfrm.set_position(position);
@@ -51,14 +48,18 @@ public:
   glm::quat orientation;
   glm::vec3 lin_velocity = glm::vec3(0.0f);
   glm::vec3 ang_velocity = glm::vec3(0.0f);
+
+  // solver properties
   glm::vec3 psuedo_lin_velocity = glm::vec3(0.0f);
   glm::vec3 psuedo_ang_velocity = glm::vec3(0.0f);
+  float baumgarte_factor = 0.22f; // how-fast-positional-errors-get-corrected
+  float restitution_coeff = 0.0f; // bounciness
+  float friction_coeff = 0.6f;    // friction
 
-  // mass properties are expected in body (COM-centered) space - see
+  // mass properties are expected in geometry (COM-centered) space - refer to
   // Geometry::finalize()
-  RigidBody(const MassProperties &properties, float density,
-            const glm::vec3 &position,
-            const glm::quat &orientation = glm::quat(1, 0, 0, 0));
+  RigidBody(MassProperties properties, float density, glm::vec3 position,
+            glm::quat orientation = glm::quat(1, 0, 0, 0));
 
   // infinite mass - solver impulses leave the body untouched
   void make_static() {
@@ -68,10 +69,8 @@ public:
     psuedo_lin_velocity = psuedo_ang_velocity = glm::vec3(0.0f);
   }
 
-  void apply_point_force(glm::vec3 f, glm::vec3 p);
-
   void integrate_velocities(float dt);
-  void integrate_positions(float dt);
+  void integrate_positions(float dt, bool pos_correct);
 
   glm::mat3 get_world_inv_inertia() const {
     glm::mat3 R = glm::mat3_cast(orientation);

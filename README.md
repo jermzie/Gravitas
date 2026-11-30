@@ -37,7 +37,6 @@ Machine-specific overrides go in `CMakeUserPresets.json` (git-ignored).
 
 
 ## To-Do
-- Reduce solver instability
 - Parallelize broadphase & narrowphase
 - Add simulation islands
 - Add more constraints/joints

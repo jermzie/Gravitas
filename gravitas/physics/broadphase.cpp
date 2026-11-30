@@ -534,6 +534,7 @@ std::vector<std::pair<int, int>> Broadphase::update(const AABBFn &get_aabb,
       }
     }
 
+    // skip internal nodes
     if (nodes[i].height < 0 || !nodes[i].is_leaf()) {
       continue;
     }

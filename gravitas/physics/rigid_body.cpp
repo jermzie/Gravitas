@@ -1,18 +1,13 @@
 #include "rigid_body.hpp"
 #include "mass_properties.hpp"
 
-RigidBody::RigidBody(const MassProperties &properties, float density,
-                     const glm::vec3 &position, const glm::quat &orientation) {
-
-  this->properties = properties;
-  this->position = position;
-  this->density = density;
-  this->orientation = orientation;
-
+RigidBody::RigidBody(MassProperties properties, float density,
+                     glm::vec3 position, glm::quat orientation)
+    : properties(properties), density(density), position(position),
+      orientation(orientation) {
   update_dynamic_xfrm();
 }
 
-// Integral is just infinite sum of small intervals
 void RigidBody::integrate_velocities(float dt) {
   glm::vec3 gravity(0.0f, -9.81f, 0.0f);
   force_net += gravity * properties.mass;
@@ -33,7 +28,11 @@ void RigidBody::integrate_velocities(float dt) {
   torque_net = glm::vec3(0.0f);
 }
 
-void RigidBody::integrate_positions(float dt) {
+void RigidBody::integrate_positions(float dt, bool correct_pos_error) {
+  if (!correct_pos_error) {
+    psuedo_lin_velocity = glm::vec3(0.0f);
+    psuedo_ang_velocity = glm::vec3(0.0f);
+  }
 
   // LINEAR POS
   glm::vec3 dt_position = dt * (lin_velocity + psuedo_lin_velocity);

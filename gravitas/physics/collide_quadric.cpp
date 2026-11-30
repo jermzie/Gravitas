@@ -2,13 +2,8 @@
 
 #include <cmath>
 
-namespace {
-
 using col::CollideProperties;
-
 constexpr float EPSILON = 1e-6f;
-
-} // namespace
 
 namespace col {
 
@@ -23,7 +18,6 @@ CollideSphere sphere_cast(const CollideProperties &s) {
 
   // local_xfrm defines scale (rigid body cannot change scale)
   const float radius = sphere->get_radius() * std::abs(local.get_scale().x);
-
   return {centre, radius};
 }
 
@@ -31,6 +25,7 @@ CollideSphere sphere_cast(const CollideProperties &s) {
 bool sphere2(Manifold &m, const CollideProperties &a,
              const CollideProperties &b) {
 
+  // get world-space centre & radii
   const CollideSphere sa = sphere_cast(a);
   const CollideSphere sb = sphere_cast(b);
 
@@ -53,33 +48,36 @@ bool sphere2(Manifold &m, const CollideProperties &a,
   const glm::vec3 a_surface = sa.centre - normal * sa.radius;
   const glm::vec3 b_surface = sb.centre + normal * sb.radius;
 
-  set_single_contact(m, a, b, 0.5f * (a_surface + b_surface), normal, depth);
+  create_quadric_contact(m, a, b, 0.5f * (a_surface + b_surface), normal,
+                         depth);
   return true;
 }
 
-// TODO
+// TODO:
 bool sphere_capsule(Manifold &m, const CollideProperties &a,
                     const CollideProperties &b) {
   return false;
 }
 
-// TODO
+// TODO:
 bool sphere_frustum(Manifold &m, const CollideProperties &a,
                     const CollideProperties &b) {
   return false;
 }
 
+// TODO:
 bool capsule2(Manifold &m, const CollideProperties &a,
               const CollideProperties &b) {
   return false;
 }
 
+// TODO:
 bool capsule_frustum(Manifold &m, const CollideProperties &a,
                      const CollideProperties &b) {
   return false;
 }
 
-// TODO
+// TODO:
 bool frustum2(Manifold &m, const CollideProperties &a,
               const CollideProperties &b) {
   return false;

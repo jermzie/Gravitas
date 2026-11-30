@@ -13,14 +13,12 @@
 #define NUM_ITERATIONS 20
 
 typedef enum {
-  DISTANCE,
-  HINGE,
-  SLIDER,
-  PLANE,
   CONTACT,
   FRICTION,
+  DISTANCE,
+  HINGE,
+  PRISMATIC,
   BALL_SOCKET,
-  WELD
 } ConstraintType;
 
 template <int n> class Constraint {
