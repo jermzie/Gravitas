@@ -11,7 +11,7 @@
 #include "halfedge_mesh.hpp"
 #include "mass_properties.hpp"
 #include "ray.hpp"
-#include "surface_mesh.hpp"
+#include "render_mesh.hpp"
 #include "transform.hpp"
 
 /*
@@ -38,7 +38,7 @@ class Primitive {
 protected:
   Transform local_xfrm; // placement within the parent Geometry object
   // untransformed render surface - null if the caller supplies visuals
-  std::shared_ptr<const SurfaceMesh> base_surface;
+  std::shared_ptr<const RenderMesh> base_surface;
 
   // set by finalize() - shape & placement are frozen from then on
   bool finalized = false;
@@ -76,7 +76,7 @@ public:
   virtual void finalize() { finalized = true; }
 
   const Transform &get_local_xfrm() const { return local_xfrm; }
-  const std::shared_ptr<const SurfaceMesh> &get_base_surface() const {
+  const std::shared_ptr<const RenderMesh> &get_base_surface() const {
     return base_surface;
   }
 
@@ -99,8 +99,8 @@ private:
 
   static const HalfEdgeMesh &get_cube_hull();
   static const HalfEdgeMesh &get_tetrahedron_hull();
-  static std::shared_ptr<const SurfaceMesh> get_cube_surface();
-  static std::shared_ptr<const SurfaceMesh> get_tetrahedron_surface();
+  static std::shared_ptr<const RenderMesh> get_cube_surface();
+  static std::shared_ptr<const RenderMesh> get_tetrahedron_surface();
 
 protected:
   virtual AABB base_aabb() const override {
@@ -113,10 +113,10 @@ public:
   Polyhedron() { generate_cube(); }
   // convex hull of an arbitrary point cloud
   explicit Polyhedron(const std::vector<glm::vec3> &points,
-                      std::shared_ptr<const SurfaceMesh> surface = nullptr);
+                      std::shared_ptr<const RenderMesh> surface = nullptr);
   // prebuilt hull, e.g. from hull::load_or_build()
   explicit Polyhedron(HalfEdgeMesh hull,
-                      std::shared_ptr<const SurfaceMesh> surface = nullptr);
+                      std::shared_ptr<const RenderMesh> surface = nullptr);
 
   virtual PrimitiveType get_type() const override { return POLYHEDRON; }
   virtual MassProperties compute_mass_properties(float density) const override;

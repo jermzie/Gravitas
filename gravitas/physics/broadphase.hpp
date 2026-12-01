@@ -11,8 +11,8 @@
 
 #include "aabb.hpp"
 #include "config.hpp"
-#include "debug_draw.hpp"
 #include "ray.hpp"
+#include "render_debug.hpp"
 
 const int NULL_INDEX = -1;
 
@@ -113,7 +113,7 @@ public:
    * @return potential collision pairs (entity ids)
    */
   std::vector<std::pair<int, int>> update(const AABBFn &get_aabb,
-                                          DebugDraw *debug = nullptr);
+                                          RenderDebug *debug = nullptr);
 
   /**
    * @brief world-space closest-hit ray query against bvh tree leaves

@@ -518,7 +518,7 @@ void Broadphase::remove(int body_id) {
 
 //  rebuild bvh to follow object movement
 std::vector<std::pair<int, int>> Broadphase::update(const AABBFn &get_aabb,
-                                                    DebugDraw *debug) {
+                                                    RenderDebug *debug) {
   std::vector<int> moved_leaves;
   std::vector<int> change_leaves;
 

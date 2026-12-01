@@ -15,9 +15,9 @@ constexpr float inv_sqrt3 = 0.57735027f; // tetrahedron face normal components
 } // namespace constant
 
 namespace mesh {
-inline SurfaceVertex make_vertex(const glm::vec3 &p, const glm::vec3 &n,
-                                 const glm::vec2 &uv) {
-  return SurfaceVertex{p, n, uv};
+inline RenderVertex make_vertex(const glm::vec3 &p, const glm::vec3 &n,
+                                const glm::vec2 &uv) {
+  return RenderVertex{p, n, uv};
 }
 
 /* Append the two triangles of a quad band cell:
@@ -248,11 +248,11 @@ glm::vec3 Primitive::geom_support(glm::vec3 dir) const {
 }
 
 Polyhedron::Polyhedron(const std::vector<glm::vec3> &points,
-                       std::shared_ptr<const SurfaceMesh> surface)
+                       std::shared_ptr<const RenderMesh> surface)
     : Polyhedron(QuickHull().build_convex_mesh(points), std::move(surface)) {}
 
 Polyhedron::Polyhedron(HalfEdgeMesh hull,
-                       std::shared_ptr<const SurfaceMesh> surface)
+                       std::shared_ptr<const RenderMesh> surface)
     : topology(std::move(hull)) {
   base_surface = std::move(surface);
 }
@@ -528,11 +528,11 @@ const HalfEdgeMesh &Polyhedron::get_tetrahedron_hull() {
 }
 
 // Hardcoded render surface
-std::shared_ptr<const SurfaceMesh> Polyhedron::get_cube_surface() {
-  static std::shared_ptr<const SurfaceMesh> cached = [] {
+std::shared_ptr<const RenderMesh> Polyhedron::get_cube_surface() {
+  static std::shared_ptr<const RenderMesh> cached = [] {
     using namespace mesh;
 
-    std::vector<SurfaceVertex> vertices = {
+    std::vector<RenderVertex> vertices = {
         /* +X */
         make_vertex({1, -1, -1}, {1, 0, 0}, {0, 0}),
         make_vertex({1, 1, -1}, {1, 0, 0}, {0, 1}),
@@ -573,15 +573,15 @@ std::shared_ptr<const SurfaceMesh> Polyhedron::get_cube_surface() {
         20, 21, 22, 20, 22, 23, /* -Z */
     };
 
-    return std::make_shared<const SurfaceMesh>(
-        SurfaceMesh{std::move(vertices), std::move(indices)});
+    return std::make_shared<const RenderMesh>(
+        RenderMesh{std::move(vertices), std::move(indices)});
   }();
   return cached;
 }
 
 // Hardcoded render surface
-std::shared_ptr<const SurfaceMesh> Polyhedron::get_tetrahedron_surface() {
-  static std::shared_ptr<const SurfaceMesh> cached = [] {
+std::shared_ptr<const RenderMesh> Polyhedron::get_tetrahedron_surface() {
+  static std::shared_ptr<const RenderMesh> cached = [] {
     using namespace mesh;
     using namespace constant;
 
@@ -590,7 +590,7 @@ std::shared_ptr<const SurfaceMesh> Polyhedron::get_tetrahedron_surface() {
     const glm::vec3 n2(-inv_sqrt3, inv_sqrt3, inv_sqrt3);
     const glm::vec3 n3(-inv_sqrt3, -inv_sqrt3, -inv_sqrt3);
 
-    std::vector<SurfaceVertex> vertices = {
+    std::vector<RenderVertex> vertices = {
         /* face 0: v0, v1, v2 */
         make_vertex({1, 1, 1}, n0, {0.5f, 1.0f}),
         make_vertex({1, -1, -1}, n0, {0.0f, 0.0f}),
@@ -610,8 +610,8 @@ std::shared_ptr<const SurfaceMesh> Polyhedron::get_tetrahedron_surface() {
     };
     std::vector<unsigned int> indices = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
 
-    return std::make_shared<const SurfaceMesh>(
-        SurfaceMesh{std::move(vertices), std::move(indices)});
+    return std::make_shared<const RenderMesh>(
+        RenderMesh{std::move(vertices), std::move(indices)});
   }();
   return cached;
 }
@@ -729,7 +729,7 @@ void Sphere::generate_sphere(int rings, int slices, float radius) {
   this->radius = radius;
 
   const int width = slices + 1;
-  std::vector<SurfaceVertex> vertices(static_cast<size_t>(rings + 1) * width);
+  std::vector<RenderVertex> vertices(static_cast<size_t>(rings + 1) * width);
   std::vector<unsigned int> indices;
   indices.reserve(static_cast<size_t>(rings) * slices * 6);
 
@@ -768,8 +768,8 @@ void Sphere::generate_sphere(int rings, int slices, float radius) {
     }
   }
 
-  base_surface = std::make_shared<const SurfaceMesh>(
-        SurfaceMesh{std::move(vertices), std::move(indices)});
+  base_surface = std::make_shared<const RenderMesh>(
+      RenderMesh{std::move(vertices), std::move(indices)});
 }
 
 Frustum::Frustum(float r_bot, float r_top, float half_height) {
@@ -978,7 +978,7 @@ void Frustum::generate_frustum(int slices, float r_bottom, float r_top,
   this->half_height = half_height;
 
   const int width = slices + 1;
-  std::vector<SurfaceVertex> vertices(static_cast<size_t>(2 * width));
+  std::vector<RenderVertex> vertices(static_cast<size_t>(2 * width));
 
   // side ring 0 = top rim, side ring 1 = bot rim
   const unsigned int side_top = 0;
@@ -1054,8 +1054,8 @@ void Frustum::generate_frustum(int slices, float r_bottom, float r_top,
     }
   }
 
-  base_surface = std::make_shared<const SurfaceMesh>(
-        SurfaceMesh{std::move(vertices), std::move(indices)});
+  base_surface = std::make_shared<const RenderMesh>(
+      RenderMesh{std::move(vertices), std::move(indices)});
 }
 
 Capsule::Capsule(float radius, float half_height) {
@@ -1236,7 +1236,8 @@ void Capsule::generate_capsule(int cap_rings, int slices, float radius,
   const unsigned int bot_base =
       static_cast<unsigned int>(rows_per_hemi * width);
 
-  std::vector<SurfaceVertex> vertices(static_cast<size_t>(2 * rows_per_hemi) * width);
+  std::vector<RenderVertex> vertices(static_cast<size_t>(2 * rows_per_hemi) *
+                                     width);
 
   // row 0 = equator (y = +-h), row cap_rings = pole (y = +-(h + r));
   // sign = +1 builds the top hemisphere, -1 the bottom
@@ -1291,6 +1292,6 @@ void Capsule::generate_capsule(int cap_rings, int slices, float radius,
     }
   }
 
-  base_surface = std::make_shared<const SurfaceMesh>(
-        SurfaceMesh{std::move(vertices), std::move(indices)});
+  base_surface = std::make_shared<const RenderMesh>(
+      RenderMesh{std::move(vertices), std::move(indices)});
 }
