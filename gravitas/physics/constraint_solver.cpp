@@ -77,7 +77,7 @@ void ConstraintSolver::write_back(std::vector<Manifold> &manifolds) {
 void ConstraintSolver::solve_constraints(float dt) {
 
   // 1st pass : impulses
-  for (int iter = 0; iter < NUM_ITERATIONS; iter++) {
+  for (int iter = 0; iter < velocity_iterations; iter++) {
 
     for (auto &c : friction_constraints) {
       // Update clamp values
@@ -91,7 +91,7 @@ void ConstraintSolver::solve_constraints(float dt) {
   }
 
   // 2nd pass : psuedo impulses
-  for (int iter = 0; iter < NUM_ITERATIONS; iter++) {
+  for (int iter = 0; iter < position_iterations; iter++) {
     for (auto &c : contact_constraints) {
       c.resolve_psuedo_impulse(dt);
     }

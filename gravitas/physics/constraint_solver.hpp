@@ -10,8 +10,6 @@
 #include <glm/gtx/matrix_cross_product.hpp> // glm::matrixCross3()
 #include <glm/gtx/norm.hpp>                 // glm::length2()
 
-#define NUM_ITERATIONS 20
-
 typedef enum {
   CONTACT,
   FRICTION,
@@ -30,11 +28,22 @@ public:
     glm::vec3 wb = glm::vec3(0.0f);
   };
 
+  // M^-1 * J^T per row - orientation is fixed for the whole solve
+  // (integrate_positions runs afterwards), so the world inverse inertia is
+  // folded in once at construction instead of on every impulse
+  struct MassTerms {
+    glm::vec3 ma_v = glm::vec3(0.0f);
+    glm::vec3 ma_w = glm::vec3(0.0f);
+    glm::vec3 mb_v = glm::vec3(0.0f);
+    glm::vec3 mb_w = glm::vec3(0.0f);
+  };
+
   RigidBody *a = nullptr;
   RigidBody *b = nullptr; // If b is nullptr; collision with infinite-mass body
 
   // Oneshot solving n constraints
   Jacobian jacobian[n]; // n x 12 matrix (depends on dof)
+  MassTerms mass_terms[n];
   float effective_mass[n];
   float impulse_accum[n] = {};
   float psuedo_impulse_accum[n] = {}; // for positional correction
@@ -83,17 +92,36 @@ public:
     return jv;
   }
 
+  // must run after compute_jacobian() and before any effective mass / impulse
+  void compute_mass_terms() {
+    const glm::mat3 aii = a->get_world_inv_inertia();
+    const float a_inv_mass = a->properties.inv_mass;
+
+    glm::mat3 bii(0.0f);
+    float b_inv_mass = 0.0f;
+    if (b != nullptr) {
+      bii = b->get_world_inv_inertia();
+      b_inv_mass = b->properties.inv_mass;
+    }
+
+    for (int i = 0; i < n; i++) {
+      const Jacobian &j = jacobian[i];
+      MassTerms &m = mass_terms[i];
+      m.ma_v = a_inv_mass * j.va;
+      m.ma_w = aii * j.wa;
+      m.mb_v = b_inv_mass * j.vb;
+      m.mb_w = bii * j.wb;
+    }
+  }
+
   float compute_effective_mass(int row) {
     const Jacobian &j = jacobian[row];
+    const MassTerms &m = mass_terms[row];
 
-    glm::mat3 aii = a->get_world_inv_inertia();
-    float k = a->properties.inv_mass * glm::dot(j.va, j.va) +
-              glm::dot(j.wa, aii * j.wa);
+    float k = glm::dot(j.va, m.ma_v) + glm::dot(j.wa, m.ma_w);
 
     if (b != nullptr) {
-      glm::mat3 bii = b->get_world_inv_inertia();
-      k += b->properties.inv_mass * glm::dot(j.vb, j.vb) +
-           glm::dot(j.wb, bii * j.wb);
+      k += glm::dot(j.vb, m.mb_v) + glm::dot(j.wb, m.mb_w);
     }
     // both bodies static - no impulse instead of inf
     if (k <= 1e-6f) {
@@ -103,30 +131,26 @@ public:
   }
 
   void apply_impulse_mag(int row, float lambda) {
-    const Jacobian &j = jacobian[row];
+    const MassTerms &m = mass_terms[row];
 
-    a->lin_velocity += a->properties.inv_mass * j.va * lambda;
-    a->ang_velocity += a->get_world_inv_inertia() * j.wa * lambda;
+    a->lin_velocity += m.ma_v * lambda;
+    a->ang_velocity += m.ma_w * lambda;
 
     if (b != nullptr) {
-      b->lin_velocity += b->properties.inv_mass * j.vb * lambda;
-      b->ang_velocity += b->get_world_inv_inertia() * j.wb * lambda;
+      b->lin_velocity += m.mb_v * lambda;
+      b->ang_velocity += m.mb_w * lambda;
     }
   }
 
   void apply_psuedo_impulse_mag(int row, float psuedo_lambda) {
-    const Jacobian &j = jacobian[row];
+    const MassTerms &m = mass_terms[row];
 
-    a->psuedo_lin_velocity += a->properties.inv_mass * j.va * psuedo_lambda;
-    a->psuedo_ang_velocity += a->get_world_inv_inertia() * j.wa * psuedo_lambda;
+    a->psuedo_lin_velocity += m.ma_v * psuedo_lambda;
+    a->psuedo_ang_velocity += m.ma_w * psuedo_lambda;
 
     if (b != nullptr) {
-      b->psuedo_lin_velocity += b->properties.inv_mass * j.vb * psuedo_lambda;
-      b->psuedo_ang_velocity +=
-          b->get_world_inv_inertia() * j.wb * psuedo_lambda;
-
-      // b->lin_velocity *= damp;
-      // b->ang_velocity *= damp;
+      b->psuedo_lin_velocity += m.mb_v * psuedo_lambda;
+      b->psuedo_ang_velocity += m.mb_w * psuedo_lambda;
     }
   }
 
@@ -158,6 +182,7 @@ public:
                         : glm::vec3(0.0f);
 
     compute_jacobian();
+    compute_mass_terms();
 
     impulse_accum[0] = 0.0f;
     impulse_min[0] = 0.0f;
@@ -278,6 +303,7 @@ public:
 
     compute_orthonormal_basis(normal);
     compute_jacobian();
+    compute_mass_terms();
 
     for (int i = 0; i < 2; i++) {
       impulse_accum[i] = 0.f;
@@ -376,6 +402,13 @@ private:
   std::vector<FrictionConstraint> friction_constraints;
 
 public:
+  // warm starting converges fast - Box2D v2 defaults to 8 / 3
+  int velocity_iterations = 8;
+  int position_iterations = 3;
+
+  // build graphs
+  void build_constraint_islands(const std::vector<Manifold> &contacts);
+
   // builds one contact + friction constraint per manifold point and applies
   // the cached impulses (ContactCache::warm_start) as the warm start
   void build_constraints(const std::vector<Manifold> &contacts);
