@@ -1,23 +1,23 @@
 #include "physics_engine.hpp"
 #include "entity.hpp"
+#include "narrowphase.hpp"
 
+/*
+Physics Loop
+1. Integration - update dynamics
+2. Broadphase - query potential collisions
+3. Narrowphase - collision detection & contact generation
+4. Solver - resolve constraints
+5. Position Correction
+*/
 void PhysicsEngine::step(float dt) {
   using clock = std::chrono::high_resolution_clock;
 
-  // Physics Loop
-  // 1. Integrate forces - apply external forces & update velocities (violates
-  // constraints)
-  // 2. Broadphase - query potential collisions
-  // 3. Narrowphase - build contacts
-  // 4. Constraint solver - correct velocities with impulses
-  // 5. Integrate positions - apply bias???
-
+  // 1. Integration
+  // --------------
   auto t0 = clock::now();
-
-  // 1. Integrate forces + reset pseudo velocities for all bodies
-
   for (const auto &e : entities) {
-    if (!e.is_static && !e.is_dragging) {
+    if (!e.is_static && !e.is_dragging && !e.is_rotating) {
       e.body->integrate_velocities(dt);
 
       // Reset here so bodies that lose contact this frame don't carry stale
@@ -27,52 +27,95 @@ void PhysicsEngine::step(float dt) {
     }
   }
 
+  // 2. Broadphase
+  // -------------
   auto t1 = clock::now();
 
-  // 2. Broadphase
-
-  // cb fn
-  auto get_aabb = [&](int id) -> AABB {
+  auto get_aabb = [&](int id) {
     return entities[id2idx_map.at(id)].get_aabb();
   };
   potential_collisions = bvh.update(get_aabb);
 
+  // 3. Narrowphase
+  // --------------
   auto t2 = clock::now();
 
-  // cb fn
   auto get_entity = [&](int id) -> Entity & {
     return entities[id2idx_map.at(id)];
   };
 
-  // 3. Narrowphase
-
-  // clear previous frame contacts
+  // rebuild contacts every frame
   contacts.clear();
-  for (auto [id_a, id_b] : potential_collisions) {
-    sat.collide(contacts, get_entity(id_a), get_entity(id_b), debug);
+
+  if (enable_multithreading) {
+    // One output slot per pair so workers never share a vector, and merging
+    // in pair order keeps contacts identical to the serial path.
+    pair_contacts.resize(potential_collisions.size());
+
+    tm.submit_batch_blocking(potential_collisions.size(), [&](size_t i) {
+      auto [id_a, id_b] = potential_collisions[i];
+      pair_contacts[i].clear();
+      sat.collide(pair_contacts[i], get_entity(id_a), get_entity(id_b));
+    });
+
+    for (const auto &out : pair_contacts) {
+      contacts.insert(contacts.end(), out.begin(), out.end());
+    }
+  } else {
+    for (auto [id_a, id_b] : potential_collisions) {
+      sat.collide(contacts, get_entity(id_a), get_entity(id_b));
+    }
   }
 
   auto t3 = clock::now();
 
-  // 4. Solver
-
-  cache.warm_start(contacts);
-  solver.build_constraints(contacts);
-  solver.solve_constraints(dt);
-  solver.write_back(contacts);
-  cache.update(contacts);
+  // 3a. Warmstart - match current frame contacts to previous
+  if (enable_warm_start) {
+    cache.warm_start(contacts);
+  }
 
   auto t4 = clock::now();
 
-  // 5. Integrate position - correct errors
+  // 4. Solver - solve velocity constraints
+  solver.build_constraints(contacts);
+  solver.solve_constraints(dt);
 
-  for (const auto &e : entities) {
-    if (!e.is_static) {
-      e.body->integrate_positions(dt);
-    }
+  if (enable_impulse_accum) {
+    solver.write_back(contacts);
   }
 
   auto t5 = clock::now();
+
+  if (enable_warm_start) {
+    cache.update(contacts);
+  }
+
+  auto t6 = clock::now();
+
+  // 5. Correct positional errors (sequential impulse doesn't care)
+  // held bodies are positioned kinematically by drag()/rotate() - their
+  // velocity is only carried for the solver and for throw-on-release
+  for (const auto &e : entities) {
+    if (!e.is_static && !e.is_dragging) {
+      e.body->integrate_positions(dt, enable_pos_correction);
+    }
+  }
+
+  auto t7 = clock::now();
+
+  auto smooth = [](float &avg, clock::time_point from, clock::time_point to) {
+    const float ms =
+        std::chrono::duration<float, std::milli>(to - from).count();
+    avg = 0.9f * avg + 0.1f * ms;
+  };
+  smooth(timings.integrate, t0, t1);
+  smooth(timings.broadphase, t1, t2);
+  smooth(timings.narrowphase, t2, t3);
+  smooth(timings.warmstart, t3, t4);
+  smooth(timings.solver, t4, t5);
+  smooth(timings.cache_update, t5, t6);
+  smooth(timings.positions, t6, t7);
+  smooth(timings.total, t0, t7);
 }
 
 bool PhysicsEngine::raycast(const Ray &ray, size_t &idx, RayHit &hit) {
@@ -124,52 +167,3 @@ void PhysicsEngine::remove_entity(int id) {
 }
 
 void PhysicsEngine::remove_all_entities() { entities.clear(); }
-
-// Slabs are thick so SAT can't resolve a deep penetration out through the far
-// face (thin slabs tunnel once penetration > thickness / 2), but not so thick
-// that vertex precision suffers. They sit outside the interior and overlap at
-// the edges/corners so there are no seams.
-void PhysicsEngine::add_bounds(float half_extent, float thickness) {
-  bounds_size = half_extent;
-  bound_faces.clear();
-
-  const glm::vec3 axes[] = {
-      {0.0f, 1.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
-  for (int i = 0; i < 6; i++) {
-    // points into the sandbox
-    const glm::vec3 normal = (i < 3) ? axes[i % 3] : -axes[i % 3];
-    const glm::vec3 along = glm::abs(normal);
-    const glm::vec3 half_extents =
-        along * (0.5f * thickness) + (1.0f - along) * (half_extent + thickness);
-
-    // unit cube spans [-1, 1]
-    auto slab = std::make_shared<Polyhedron>();
-    slab->scale(half_extents);
-    auto geom = std::make_unique<Geometry>();
-    geom->add_child(slab);
-
-    // static - density only feeds mass properties that make_static discards
-    glm::vec3 com_offset;
-    MassProperties props = geom->finalize(1.0f, com_offset);
-    const glm::vec3 centre = -normal * (half_extent + 0.5f * thickness);
-
-    Entity wall(std::make_unique<RigidBody>(props, 1.0f, centre),
-                std::move(geom));
-    wall.make_static();
-    wall.is_visible = false;
-    add_entity(std::move(wall));
-
-    bound_faces.emplace_back(normal, -normal * half_extent);
-  }
-}
-
-void PhysicsEngine::draw_bounds() {
-  if (debug) {
-    for (const Plane &face : bound_faces) {
-      // fill the floor only - the walls are border + grid
-      const float fill_alpha = (face.normal.y > 0.5f) ? 0.1f : 0.0f;
-      debug->draw_plane(face, bounds_size, glm::vec4(1, 1, 1, 1),
-                        glm::vec4(1, 1, 1, fill_alpha));
-    }
-  }
-}
