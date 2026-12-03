@@ -1,38 +1,35 @@
 #include "narrowphase.hpp"
 #include "aabb.hpp"
 #include "contacts.hpp"
-#include "debug_draw.hpp"
+#include "render_debug.hpp"
+#include <atomic>
 #include <utility>
 
+using col::CollideFn;
 using col::CollideProperties;
-using col::PairFn;
 
-const PairFn Narrowphase::collide_matrix[PRIM_COUNT][PRIM_COUNT] = {
+// collide_fn(b, a) - flip output so manifold normal points B -> A (consistency)
+static void flip_manifold(Manifold &m) {
+  m.normal = -m.normal;
+  for (size_t i = 0; i < m.size; i++) {
+    Contact &c = m.contacts[i];
+    c.normal = -c.normal;
+  }
+}
+
+const CollideFn Narrowphase::collide_matrix[PRIM_COUNT][PRIM_COUNT] = {
     // POLYHEDRON
-    {col::poly2, col::poly_sphere, col::poly_frustum, nullptr},
+    {col::poly2, col::poly_sphere, col::poly_frustum, col::poly_capsule},
     // SPHERE
-    {nullptr, col::sphere2, col::sphere_frustum, nullptr},
+    {nullptr, col::sphere2, col::sphere_frustum, col::sphere_capsule},
     // FRUSTUM
     {nullptr, nullptr, col::frustum2, nullptr},
     // CAPSULE
-    {nullptr, nullptr, nullptr, nullptr},
+    {nullptr, nullptr, nullptr, col::capsule2},
 };
 
-namespace {
-// routine ran as (b, a) - flip its output back so the normal points B -> A
-void flip_manifold(Manifold &m) {
-  m.norm = -m.norm;
-  for (size_t i = 0; i < m.num_points; i++) {
-    Contact &c = m.contacts[i];
-    c.norm = -c.norm;
-    // a_pos_local stays in the routine's first body - same frame every step
-    // for this pair, which is all warm start proximity needs
-  }
-}
-} // namespace
-
 bool Narrowphase::collide(std::vector<Manifold> &out, const Entity &a,
-                          const Entity &b, DebugDraw *debug) {
+                          const Entity &b) {
 
   // neither entity can move - contacts are useless
   if (a.is_static && b.is_static) {
@@ -44,8 +41,7 @@ bool Narrowphase::collide(std::vector<Manifold> &out, const Entity &a,
   const auto &ca = a.geom->get_children();
   const auto &cb = b.geom->get_children();
 
-  // collision functions only work with primitive shapes
-  std::vector<std::pair<CollideProperties, CollideProperties>> prim_collisions;
+  std::vector<std::pair<CollideProperties, CollideProperties>> primitive_pairs;
   for (size_t i = 0; i < ca.size(); i++) {
     for (size_t j = 0; j < cb.size(); j++) {
       // query colliding pairs between all child primitives
@@ -55,9 +51,9 @@ bool Narrowphase::collide(std::vector<Manifold> &out, const Entity &a,
       if (aabb_intersect(a_world, b_world)) {
         // cheap AABB test
 
-        CollideProperties a_shape = {ca[i].get(), &a_xfrm, a.id, i};
-        CollideProperties b_shape = {cb[j].get(), &b_xfrm, b.id, j};
-        prim_collisions.push_back({a_shape, b_shape});
+        CollideProperties a_prim = {ca[i].get(), &a_xfrm, a.id, i};
+        CollideProperties b_prim = {cb[j].get(), &b_xfrm, b.id, j};
+        primitive_pairs.push_back({a_prim, b_prim});
       }
     }
   }
@@ -66,18 +62,18 @@ bool Narrowphase::collide(std::vector<Manifold> &out, const Entity &a,
   const size_t first_new = out.size();
 
   bool collides = false;
-  for (const auto &[pa, pb] : prim_collisions) {
+  for (const auto &[pa, pb] : primitive_pairs) {
     PrimitiveType a_type = pa.prim->get_type();
     PrimitiveType b_type = pb.prim->get_type();
 
     // get collision function pointer
     const bool swap = a_type > b_type;
-    PairFn collide_fn =
+    CollideFn collide_fn =
         swap ? collide_matrix[b_type][a_type] : collide_matrix[a_type][b_type];
 
     // invalid function pointer
     if (!collide_fn) {
-      static bool warned = false;
+      static std::atomic_bool warned = false;
       if (!warned) {
         CLOGW("Narrowphase: unsupported primitive pair (%d, %d) - skipping",
               a_type, b_type);
@@ -86,6 +82,7 @@ bool Narrowphase::collide(std::vector<Manifold> &out, const Entity &a,
       continue;
     }
 
+    // expensive collision test
     Manifold m;
     bool hit = swap ? collide_fn(m, pb, pa) : collide_fn(m, pa, pb);
     if (hit) {
@@ -98,7 +95,7 @@ bool Narrowphase::collide(std::vector<Manifold> &out, const Entity &a,
       const uint32_t child_id =
           (static_cast<uint32_t>(pa.child_idx & 0xFFFF) << 16) |
           static_cast<uint32_t>(pb.child_idx & 0xFFFF);
-      for (size_t i = 0; i < m.num_points; i++) {
+      for (size_t i = 0; i < m.size; i++) {
         m.contacts[i].child_id = child_id;
       }
       m.a = a.body.get();
@@ -111,9 +108,10 @@ bool Narrowphase::collide(std::vector<Manifold> &out, const Entity &a,
   if (debug) {
     // draw contact points
     for (size_t k = first_new; k < out.size(); k++) {
-      for (size_t i = 0; i < out[k].num_points; i++) {
-        debug->draw_vertex(out[k].contacts[i].pos_world,
-                           glm::vec4(1.0f, 0.9f, 0.0f, 1.0f));
+      for (size_t i = 0; i < out[k].size; i++) {
+        debug->draw_vertex(out[k].contacts[i].position,
+                           glm::vec4(1.0f, 0.9f, 0.0f, 1.0f),
+                           RenderDebug::OVERLAY);
       }
     }
   }

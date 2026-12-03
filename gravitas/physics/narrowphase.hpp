@@ -9,11 +9,11 @@
 
 #include "config.hpp"
 #include "contacts.hpp"
-#include "debug_draw.hpp"
 #include "entity.hpp"
 #include "halfedge_mesh.hpp"
 #include "plane.hpp"
 #include "primitive.hpp"
+#include "render_debug.hpp"
 #include "rigid_body.hpp"
 #include "transform.hpp"
 
@@ -21,16 +21,16 @@
 
 /**
  * @brief Collision detection & contact generation between two entities.
+ *
  * Tests every overlapping pair of child primitives and dispatches each pair to
  * a routine in col:: (see gravitas/physics/collide.hpp).
  */
 class Narrowphase {
 public:
-  bool collide(std::vector<Manifold> &out, const Entity &a, const Entity &b,
-               DebugDraw *debug = nullptr);
+  Narrowphase(RenderDebug *debug = nullptr) : debug(debug) {}
+  bool collide(std::vector<Manifold> &out, const Entity &a, const Entity &b);
 
 private:
-  // [type(a)][type(b)] - upper triangle only, collide() swaps the rest.
-  // nullptr = unsupported pair (skipped)
-  static const col::PairFn collide_matrix[PRIM_COUNT][PRIM_COUNT];
+  static const col::CollideFn collide_matrix[PRIM_COUNT][PRIM_COUNT];
+  RenderDebug *debug = nullptr;
 };
