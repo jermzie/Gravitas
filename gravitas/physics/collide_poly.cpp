@@ -1,6 +1,8 @@
+#include "collide_poly.hpp"
 #include "collide.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <glm/ext/quaternion_geometric.hpp>
 #include <glm/geometric.hpp>
@@ -9,7 +11,6 @@
 
 #include "halfedge_mesh.hpp"
 #include "plane.hpp"
-#include "primitive.hpp"
 
 /**
  * @brief Polyhedron pair routines. Implements Gauss map optimized Separating
@@ -20,102 +21,9 @@
  * cached inverse maps between bodies.
  */
 
-namespace {
-
-using col::CollideProperties;
-using col::pack_id;
-
-struct ClipVertex {
-  glm::vec3 pos_world;
-  uint32_t id; // mesh vertex index, or CLIP_INTERSECTION_FLAG | side half-edge
-};
-
-struct CollideFace {
-  float separation = 0.0f;
-  size_t face = 0;
-
-  CollideFace() = default;
-  CollideFace(float separation, size_t index)
-      : separation(separation), face(index) {}
-};
-
-struct CollideEdge {
-  float separation = 0.0f;
-  std::pair<size_t, size_t> edges = {0, 0};
-  glm::vec3 axis = glm::vec3(0.0f); // B's geometry-space, pointing A -> B
-
-  CollideEdge() = default;
-  CollideEdge(float separation, std::pair<size_t, size_t> indices,
-              glm::vec3 axis)
-      : separation(separation), edges(indices), axis(axis) {}
-};
-
-struct ContactFace {
-  const CollideProperties *ref, *inc;
-  size_t ref_face;
-};
-
-// High bit set on vertex_id indicates a clipping-plane intersection;
-// lower 31 bits store the reference side-plane half-edge index.
-constexpr uint32_t CLIP_INTERSECTION_FLAG = 0x80000000u;
-constexpr float EPSILON = 1e-6f;
-constexpr float REFERENCE_BIAS = 0.01f;
-
-// dispatch table guarantees prim is a Polyhedron
-const HalfEdgeMesh &body_mesh(const CollideProperties &s) {
-  return static_cast<const Polyhedron *>(s.prim)->get_geom_mesh();
-}
-
-CollideFace poly2_face_normals(const CollideProperties &a,
-                               const CollideProperties &b,
-                               const glm::mat4 &a2b_xfrm);
-CollideEdge poly2_edge_cross(const CollideProperties &a,
-                             const CollideProperties &b,
-                             const glm::mat4 &a2b_xfrm);
-
-Manifold create_face_contact(const CollideProperties &a,
-                             const CollideProperties &b, const CollideFace &fa,
-                             const CollideFace &fb);
-Manifold create_edge_contact(const CollideProperties &a,
-                             const CollideProperties &b,
-                             const CollideEdge &eab);
-
-bool is_minkowski_face(const glm::vec3 &a, const glm::vec3 &b,
-                       const glm::vec3 &c, const glm::vec3 &d);
-glm::vec3 find_support_point(glm::vec3 axis, const HalfEdgeMesh &mesh);
-
-glm::vec3 closest_point_on_segment(const glm::vec3 &p, const glm::vec3 &q,
-                                   const glm::vec3 &x);
-glm::vec3 closest_point_on_face(const HalfEdgeMesh &mesh,
-                                const HalfEdgeMesh::Face &face,
-                                const glm::vec3 &x);
-
-size_t find_incident_face(const glm::vec3 &ref_norm_world,
-                          const CollideProperties &inc);
-ContactFace bias_reference_face(const CollideProperties &a,
-                                const CollideProperties &b,
-                                const CollideFace &fa, const CollideFace &fb);
-
-void clip_against_reference_face(std::vector<ClipVertex> &polygon,
-                                 const HalfEdgeMesh &ref_mesh,
-                                 const glm::mat4 &ref_transform,
-                                 const HalfEdgeMesh::Face &ref_face,
-                                 const Plane &ref_plane);
-std::vector<ClipVertex>
-clip_polygon_against_plane(const std::vector<ClipVertex> &polygon,
-                           const Plane &plane, uint32_t clip_id);
-
-std::vector<Contact> reduce_manifold(std::vector<Contact> contacts,
-                                     glm::vec3 ref_norm);
-float get_signed_triangle_area(const glm::vec3 &a, const glm::vec3 &b,
-                               const glm::vec3 &c, const glm::vec3 &normal);
-
-} // namespace
-
 namespace col {
 
 // O(n^2)
-// Gauss Map Optimization
 bool poly2(Manifold &out, const CollideProperties &a,
            const CollideProperties &b) {
 
@@ -125,52 +33,46 @@ bool poly2(Manifold &out, const CollideProperties &a,
   const glm::mat4 b2a_xfrm =
       a.xfrm->get_inverse_matrix() * b.xfrm->get_matrix();
 
-  CollideFace a_test = poly2_face_normals(a, b, a2b_xfrm);
-  // CLOGI("Poly A Normals: %.5f", fa.separation);
+  CollideFace a_test = sat::poly2_face_normals(a, b, a2b_xfrm);
+  CLOGI("Poly A Normals: %.5f", a_test.separation);
   if (a_test.separation > 0.0f) {
     return false;
   }
 
-  CollideFace b_test = poly2_face_normals(b, a, b2a_xfrm);
-  // CLOGI("Poly B Normals: %.5f", fb.separation);
+  CollideFace b_test = sat::poly2_face_normals(b, a, b2a_xfrm);
+  CLOGI("Poly B Normals: %.5f", b_test.separation);
   if (b_test.separation > 0.0f) {
     return false;
   }
 
-  CollideEdge edge_test = poly2_edge_cross(a, b, a2b_xfrm);
-  // CLOGI("Edge Cross Product: %.5f", eab.separation);
+  CollideEdge edge_test = sat::poly2_edge_cross(a, b, a2b_xfrm);
+  CLOGI("Edge Cross Product: %.5f", edge_test.separation);
   if (edge_test.separation > 0.0f) {
     return false;
   }
 
   // a & b collide
-  // collision type depends on separation axis ()
+  // collision type depends on separation axis
 
-  const bool is_face_contact = (a_test.separation > edge_test.separation) ||
-                               (b_test.separation > edge_test.separation);
+  const float face_sep = std::max(a_test.separation, b_test.separation);
+  // prefer faces - a 4-point face manifold over a 1-point edge contact
+  const bool is_face_contact =
+      edge_test.separation <= face_sep + bias_tolerance(face_sep);
   if (is_face_contact) {
-    out = create_face_contact(a, b, a_test, b_test);
-
-    // CLOGI("FACE CONTACT -- %lu CONTACTS", out.num_points);
-    // for (size_t i = 0; i < out.num_points; i++) {
-    //  CLOGI("CONTACT%lu -- PENETRATION: %.5f", i, out.contacts[0].pen_depth);
-    // }
-
+    out = sat::create_face_contact(a, b, a_test, b_test);
   } else {
-    out = create_edge_contact(a, b, edge_test);
-
-    // CLOGI("EDGE CONTACT -- PENETRATION: %.5f", out.contacts[0].pen_depth);
+    out = sat::create_edge_contact(a, b, edge_test);
   }
 
   // clipping can discard every incident point
-  return out.num_points > 0;
+  return out.size > 0;
 }
 
 // sphere centre vs hull in A's body space - single contact point
 bool poly_sphere(Manifold &out, const CollideProperties &a,
                  const CollideProperties &b) {
   const HalfEdgeMesh &mesh = body_mesh(a);
-  const CollideSphere sphere = col::sphere_cast(b);
+  const col::CollideSphere sphere = col::sphere_cast(b);
 
   const glm::vec3 centre =
       glm::vec3(a.xfrm->get_inverse_matrix() * glm::vec4(sphere.centre, 1.0f));
@@ -209,7 +111,7 @@ bool poly_sphere(Manifold &out, const CollideProperties &a,
       if (get_signed_distance_to_plane(centre, face.plane) <= 0.0f) {
         continue;
       }
-      const glm::vec3 q = closest_point_on_face(mesh, face, centre);
+      const glm::vec3 q = helper::closest_point_on_face(mesh, face, centre);
       const glm::vec3 d = centre - q;
       const float dist2 = glm::dot(d, d);
       if (dist2 < min_dist2) {
@@ -238,16 +140,17 @@ bool poly_sphere(Manifold &out, const CollideProperties &a,
   const glm::vec3 pos_world = glm::vec3(a_xfrm * glm::vec4(contact, 1.0f));
   const glm::vec3 normal = -(glm::mat3(a_xfrm) * normal_out);
 
-  set_single_contact(out, a, b, pos_world, normal, depth);
+  create_quadric_contact(out, a, b, pos_world, normal, depth);
   return true;
 }
 
-// TODO
+// TODO:
 bool poly_frustum(Manifold &out, const CollideProperties &a,
                   const CollideProperties &b) {
   return false;
 }
 
+// TODO:
 bool poly_capsule(Manifold &out, const CollideProperties &a,
                   const CollideProperties &b) {
   return false;
@@ -255,7 +158,7 @@ bool poly_capsule(Manifold &out, const CollideProperties &a,
 
 } // namespace col
 
-namespace {
+namespace sat {
 
 CollideFace poly2_face_normals(const CollideProperties &a,
                                const CollideProperties &b,
@@ -358,7 +261,6 @@ CollideEdge poly2_edge_cross(const CollideProperties &a,
         continue;
       }
       glm::vec3 cross = glm::cross(edge_A, edge_B);
-      // WARNING: uses sqrt() to compute len
       float cross_len = glm::length(cross);
       if (cross_len < EPSILON) {
         continue;
@@ -403,13 +305,20 @@ Manifold create_face_contact(const CollideProperties &a,
   size_t inc_face_idx = find_incident_face(ref_norm_world, *inc);
   const HalfEdgeMesh::Face &inc_face = inc_mesh.faces[inc_face_idx];
 
-  // Build world-space incident polygon; each vertex carries its mesh index as
-  // ID.
+  // Build world-space incident polygon. Half-edge k ends at vertex k, so vertex
+  // k is entered by half-edge k and left by half-edge k+1.
+  const std::vector<size_t> inc_edges = inc_mesh.get_face_half_edges(inc_face);
+  const size_t inc_count = inc_edges.size();
   std::vector<ClipVertex> inc_polygon;
-  for (size_t idx : inc_mesh.get_face_vertices(inc_face)) {
-    inc_polygon.push_back(
-        {glm::vec3(inc_xfrm * glm::vec4(inc_mesh.vertices[idx], 1.0f)),
-         static_cast<uint32_t>(idx)});
+  inc_polygon.reserve(inc_count);
+  for (size_t k = 0; k < inc_count; k++) {
+    const auto &he = inc_mesh.half_edges[inc_edges[k]];
+    ClipVertex cv;
+    cv.pos_world =
+        glm::vec3(inc_xfrm * glm::vec4(inc_mesh.vertices[he.vert], 1.0f));
+    cv.fp.in_inc = get_edge_id(inc_edges[k]);
+    cv.fp.out_inc = get_edge_id(inc_edges[(k + 1) % inc_count]);
+    inc_polygon.push_back(cv);
   }
 
   // Build world-space reference plane
@@ -423,7 +332,8 @@ Manifold create_face_contact(const CollideProperties &a,
 
   // reference normal points out of the reference hull - negate when A holds
   // the reference face so the manifold normal points B -> A
-  const glm::vec3 normal = (ref == &a) ? -ref_plane.normal : ref_plane.normal;
+  const bool ref_is_b = (ref != &a);
+  const glm::vec3 normal = ref_is_b ? ref_plane.normal : -ref_plane.normal;
 
   const uint64_t body_id = pack_id(static_cast<uint32_t>(a.entity_id),
                                    static_cast<uint32_t>(b.entity_id));
@@ -440,12 +350,12 @@ Manifold create_face_contact(const CollideProperties &a,
     }
 
     Contact c;
-    c.pos_world = cv.pos_world - separation * ref_plane.normal;
-    c.norm = normal;
-    c.pen_depth = -separation; // store penetration as positive value
+    c.position = cv.pos_world - separation * ref_plane.normal;
+    c.normal = normal;
+    c.penetration = -separation; // store penetration as positive value
     c.entity_id = body_id;
-    c.vertex_id = cv.id;
-    c.a_pos_local = glm::vec3(a_inv_xfrm * glm::vec4(c.pos_world, 1.0f));
+    c.feature_id = cv.fp.key(ref_is_b);
+    c.local_proximity = glm::vec3(a_inv_xfrm * glm::vec4(c.position, 1.0f));
 
     candidates.push_back(c);
   }
@@ -455,9 +365,9 @@ Manifold create_face_contact(const CollideProperties &a,
       reduce_manifold(candidates, ref_plane.normal);
 
   Manifold out;
-  out.norm = normal;
-  out.num_points = std::min<size_t>(4, reduced_contacts.size());
-  for (size_t i = 0; i < out.num_points; ++i) {
+  out.normal = normal;
+  out.size = std::min<size_t>(4, reduced_contacts.size());
+  for (size_t i = 0; i < out.size; ++i) {
     out.contacts[i] = reduced_contacts[i];
   }
 
@@ -522,24 +432,23 @@ Manifold create_edge_contact(const CollideProperties &a,
   const glm::vec3 normal = -glm::normalize(glm::mat3(xfrm_B) * eab.axis);
 
   Manifold out;
-  out.num_points = 1;
-  out.norm = normal;
+  out.size = 1;
+  out.normal = normal;
 
   uint64_t body_id = pack_id(static_cast<uint32_t>(a.entity_id),
                              static_cast<uint32_t>(b.entity_id));
   // Pack the two half-edge indices into 32 bits (each clamped to 16 bits).
   uint32_t vertex_id = (static_cast<uint32_t>(eab.edges.first & 0xFFFF) << 16) |
                        static_cast<uint32_t>(eab.edges.second & 0xFFFF);
-  out.contacts[0].pos_world = 0.5f * (closest_A + closest_B);
-  out.contacts[0].norm = normal;
+  out.contacts[0].position = 0.5f * (closest_A + closest_B);
+  out.contacts[0].normal = normal;
   // eab.separation is the signed overlap on this axis (negative = penetrating);
   // negate it to store as a positive penetration depth for Baumgarte.
-  out.contacts[0].pen_depth = -eab.separation;
+  out.contacts[0].penetration = -eab.separation;
   out.contacts[0].entity_id = body_id;
-  out.contacts[0].vertex_id = vertex_id;
-  out.contacts[0].a_pos_local =
-      glm::vec3(a.xfrm->get_inverse_matrix() *
-                glm::vec4(out.contacts[0].pos_world, 1.0f));
+  out.contacts[0].feature_id = vertex_id;
+  out.contacts[0].local_proximity = glm::vec3(
+      a.xfrm->get_inverse_matrix() * glm::vec4(out.contacts[0].position, 1.0f));
 
   return out;
 }
@@ -617,13 +526,13 @@ void clip_against_reference_face(std::vector<ClipVertex> &polygon,
     }
 
     polygon = clip_polygon_against_plane(polygon, Plane(side_normal, e0),
-                                         static_cast<uint32_t>(idx));
+                                         get_edge_id(idx));
   }
 }
 
 std::vector<ClipVertex>
 clip_polygon_against_plane(const std::vector<ClipVertex> &polygon,
-                           const Plane &plane, uint32_t clip_id) {
+                           const Plane &plane, uint16_t clip_id) {
   std::vector<ClipVertex> out;
 
   if (polygon.empty())
@@ -643,22 +552,30 @@ clip_polygon_against_plane(const std::vector<ClipVertex> &polygon,
       out.push_back(first);
 
       // Edge crosses from inside to outside — emit intersection vertex.
+      // Entered by the cut edge (first's out edge), left along the plane.
       if (second_distance > 0) {
         float t = first_distance / (first_distance - second_distance);
         ClipVertex intersection;
         intersection.pos_world =
             first.pos_world + (second.pos_world - first.pos_world) * t;
-        intersection.id = CLIP_INTERSECTION_FLAG | clip_id;
+        intersection.fp.in_ref = first.fp.out_ref;
+        intersection.fp.in_inc = first.fp.out_inc;
+        intersection.fp.out_ref = clip_id;
+        intersection.fp.out_inc = FeaturePair::NO_EDGE;
         out.push_back(intersection);
       }
     }
     // Current vertex is outside, next is inside — emit intersection only.
+    // Entered along the plane, left by the cut edge (second's in edge).
     else if (second_distance <= 0) {
       float t = first_distance / (first_distance - second_distance);
       ClipVertex intersection;
       intersection.pos_world =
           first.pos_world + (second.pos_world - first.pos_world) * t;
-      intersection.id = CLIP_INTERSECTION_FLAG | clip_id;
+      intersection.fp.in_ref = clip_id;
+      intersection.fp.in_inc = FeaturePair::NO_EDGE;
+      intersection.fp.out_ref = second.fp.in_ref;
+      intersection.fp.out_inc = second.fp.in_inc;
       out.push_back(intersection);
     }
 
@@ -667,48 +584,6 @@ clip_polygon_against_plane(const std::vector<ClipVertex> &polygon,
 
   return out;
 }
-
-/*
-std::vector<ClipVertex>
-clip_polygon_against_plane(const std::vector<ClipVertex> &polygon,
-                                        const Plane &plane, uint32_t clip_id) {
-
-  std::vector<ClipVertex> out;
-  if (polygon.empty()) {
-    return out;
-  }
-
-  ClipVertex v1 = polygon.back();
-  float d1 = get_signed_distance_to_plane(v1.pos_world, plane);
-
-  for (const auto &v2 : polygon) {
-    float d2 = get_signed_distance_to_plane(v2.pos_world, plane);
-
-    // Case: Edge crosses the plane
-    if ((d1 > 0 && d2 <= 0) || (d1 <= 0 && d2 > 0)) {
-      float t = d1 / (d1 - d2);
-      ClipVertex intersection;
-      intersection.pos_world = v1.pos_world + t * (v2.pos_world - v1.pos_world);
-
-      // The intersection point is created by the edge (v1, v2)
-      // being cut by the clipping_side_id.
-      // We use a simplified hash or your pack_id logic here.
-      intersection.id = clip_id;
-      out.push_back(intersection);
-    }
-
-    // Case: Current vertex is inside
-    if (d2 <= 0) {
-      out.push_back(v2);
-    }
-
-    v1 = v2;
-    d1 = d2;
-  }
-
-  return out;
-}
-*/
 
 size_t find_incident_face(const glm::vec3 &ref_norm_world,
                           const CollideProperties &inc) {
@@ -740,10 +615,11 @@ ContactFace bias_reference_face(const CollideProperties &a,
                                 const CollideProperties &b,
                                 const CollideFace &fa, const CollideFace &fb) {
 
+  const float tol = bias_tolerance(std::max(fa.separation, fb.separation));
   bool a_bias =
-      (std::abs(fa.separation - fb.separation) < REFERENCE_BIAS)
+      (std::abs(fa.separation - fb.separation) < tol)
           ? a.entity_id < b.entity_id // near-equal: use ID as tiebreak
-          : fa.separation > fb.separation + REFERENCE_BIAS;
+          : fa.separation > fb.separation;
 
   if (a_bias)
     return {&a, &b, fa.face};
@@ -770,11 +646,11 @@ std::vector<Contact> reduce_manifold(std::vector<Contact> contacts,
 
   // 1. find deepest support point
   int deepest_idx = 0;
-  float max_pen = contacts[0].pen_depth;
+  float max_pen = contacts[0].penetration;
 
   for (int i = 1; i < contacts.size(); i++) {
-    if (contacts[i].pen_depth > max_pen) {
-      max_pen = contacts[i].pen_depth;
+    if (contacts[i].penetration > max_pen) {
+      max_pen = contacts[i].penetration;
       deepest_idx = i;
     }
   }
@@ -790,7 +666,7 @@ std::vector<Contact> reduce_manifold(std::vector<Contact> contacts,
     }
 
     float dist2 =
-        glm::distance2(contacts[i].pos_world, contacts[deepest_idx].pos_world);
+        glm::distance2(contacts[i].position, contacts[deepest_idx].position);
     if (dist2 > max_dist2) {
       max_dist2 = dist2;
       farthest_idx = i;
@@ -811,9 +687,9 @@ std::vector<Contact> reduce_manifold(std::vector<Contact> contacts,
       continue;
     }
 
-    float area = get_signed_triangle_area(contacts[deepest_idx].pos_world,
-                                          contacts[farthest_idx].pos_world,
-                                          contacts[i].pos_world, ref_norm);
+    float area = get_signed_triangle_area(contacts[deepest_idx].position,
+                                          contacts[farthest_idx].position,
+                                          contacts[i].position, ref_norm);
 
     if (area > max_area) {
       max_area = area;
@@ -836,19 +712,19 @@ std::vector<Contact> reduce_manifold(std::vector<Contact> contacts,
     }
 
     // Edge 0: deepest -> farthest
-    float area0 = get_signed_triangle_area(contacts[deepest_idx].pos_world,
-                                           contacts[farthest_idx].pos_world,
-                                           contacts[i].pos_world, ref_norm);
+    float area0 = get_signed_triangle_area(contacts[deepest_idx].position,
+                                           contacts[farthest_idx].position,
+                                           contacts[i].position, ref_norm);
 
     // Edge 1: farthest -> third
-    float area1 = get_signed_triangle_area(contacts[farthest_idx].pos_world,
-                                           contacts[third_idx].pos_world,
-                                           contacts[i].pos_world, ref_norm);
+    float area1 = get_signed_triangle_area(contacts[farthest_idx].position,
+                                           contacts[third_idx].position,
+                                           contacts[i].position, ref_norm);
 
     // Edge 2: third -> deepest
-    float area2 = get_signed_triangle_area(contacts[third_idx].pos_world,
-                                           contacts[deepest_idx].pos_world,
-                                           contacts[i].pos_world, ref_norm);
+    float area2 = get_signed_triangle_area(contacts[third_idx].position,
+                                           contacts[deepest_idx].position,
+                                           contacts[i].position, ref_norm);
 
     // Keep the most negative area across all three edges
     float min_area = std::min({area0, area1, area2});
@@ -866,27 +742,29 @@ std::vector<Contact> reduce_manifold(std::vector<Contact> contacts,
   return out;
 }
 
-} // namespace
+} // namespace sat
 
-namespace {
+namespace helper {
 
 glm::vec3 closest_point_on_segment(const glm::vec3 &p, const glm::vec3 &q,
-                                   const glm::vec3 &x) {
+                                   const glm::vec3 &point) {
+  // segment pq
   const glm::vec3 pq = q - p;
   const float len2 = glm::dot(pq, pq);
   if (len2 < EPSILON) {
     return p;
   }
-  const float t = std::clamp(glm::dot(x - p, pq) / len2, 0.0f, 1.0f);
+  const float t = std::clamp(glm::dot(point - p, pq) / len2, 0.0f, 1.0f);
   return p + t * pq;
 }
 
 // convex face polygon - projection if inside, else nearest boundary point
 glm::vec3 closest_point_on_face(const HalfEdgeMesh &mesh,
                                 const HalfEdgeMesh::Face &face,
-                                const glm::vec3 &x) {
+                                const glm::vec3 &point) {
   const glm::vec3 &n = face.plane.normal;
-  const glm::vec3 proj = x - get_signed_distance_to_plane(x, face.plane) * n;
+  const glm::vec3 proj =
+      point - get_signed_distance_to_plane(point, face.plane) * n;
 
   const std::vector<size_t> verts = mesh.get_face_vertices(face);
   const size_t count = verts.size();
@@ -908,8 +786,8 @@ glm::vec3 closest_point_on_face(const HalfEdgeMesh &mesh,
   float best_dist2 = std::numeric_limits<float>::max();
   for (size_t i = 0; i < count; i++) {
     const glm::vec3 q = closest_point_on_segment(
-        mesh.vertices[verts[i]], mesh.vertices[verts[(i + 1) % count]], x);
-    const glm::vec3 d = x - q;
+        mesh.vertices[verts[i]], mesh.vertices[verts[(i + 1) % count]], point);
+    const glm::vec3 d = point - q;
     const float dist2 = glm::dot(d, d);
     if (dist2 < best_dist2) {
       best_dist2 = dist2;
@@ -919,4 +797,4 @@ glm::vec3 closest_point_on_face(const HalfEdgeMesh &mesh,
   return best;
 }
 
-} // namespace
+} // namespace helper
