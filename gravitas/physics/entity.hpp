@@ -11,8 +11,8 @@
 
 class Entity {
 public:
-  std::unique_ptr<RigidBody> body; // physics object
-  std::unique_ptr<Geometry> geom;  // topology
+  std::shared_ptr<RigidBody> body; // physics object
+  std::shared_ptr<Geometry> geom;  // topology
 
   size_t id;
   glm::vec4 color;
@@ -28,9 +28,9 @@ public:
   // world-space -> geometry-space ray query - convert using RigidBody xfrm
   RayHit raycast(const Ray &world, float t_max) const;
   void make_static();
-  void drag(glm::vec3 delta);
+  void drag(glm::vec3 delta, float dt);
   void rotate(const glm::vec3 &x_axis, const glm::vec3 &y_axis, float x_offset,
-              float y_offset);
+              float y_offset, float dt);
 
   AABB get_aabb() const {
     return transform_arvo(geom->get_aabb(),
