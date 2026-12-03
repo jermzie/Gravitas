@@ -3,51 +3,56 @@
 #include "rigid_body.hpp"
 #include <cstdint>
 #include <glm/glm.hpp>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
 struct Contact {
-  glm::vec3 pos_world;
-  glm::vec3 norm;
-  float pen_depth = 0.0f;
+  glm::vec3 position = glm::vec3(0.0f);
+  glm::vec3 normal = glm::vec3(0.0f);
 
   // contact point in the local space of the pair routine's first argument
   // (body A, or B if the pair was swapped) — warm start proximity key
-  glm::vec3 a_pos_local;
+  glm::vec3 local_proximity = glm::vec3(0.0f);
 
-  float norm_impulse = 0.0f;
+  float penetration = 0.0f;
+  float normal_impulse = 0.0f;
   float tangent_impulse[2] = {};
 
-  uint64_t entity_id = 0; // canonical body pair key: pack_id(A.id, B.id)
-  // child pair within body_id: (child(A) << 16) | child(B)
-  uint32_t child_id = 0;
-  uint32_t vertex_id = 0; // topological ClipVertex ID; 0 for quadrics
+  // collision key
+  uint64_t entity_id = 0;  // entity pair key: pack_id(A.id, B.id)
+  uint32_t child_id = 0;   // primitive pair key: (child(A) << 16) | child(B))
+  uint64_t feature_id = 0; // FeaturePair key / edge pair; 0 for quadrics
 
   Contact() = default;
 };
 
 struct Manifold {
-  RigidBody *a = nullptr;
-  RigidBody *b = nullptr;
+  RigidBody *a;
+  RigidBody *b;
 
-  glm::vec3 norm = glm::vec3(0.0f);
-  Contact contacts[4] = {};
-  size_t num_points = 0;
+  glm::vec3 normal = glm::vec3(0.0f);
+  Contact contacts[4] = {}; // only need 4 contacts MAX
+  size_t size = 0;
 };
 
-struct CachedImpulse {
-  uint32_t child_id;     // only contacts from the same child pair match
-  uint32_t vertex_id;    // topological ID for exact matching
-  glm::vec3 a_pos_local; // position fallback for quadrics / feature changes
+struct ImpulseCache {
+  uint64_t entity_id;  // entity pair key - ContactCache sort key
+  uint32_t child_id;   // primitive pair key
+  uint64_t feature_id; // topological key for exact feature matching
   float norm_impulse;
   float tangent_impulse[2];
+  glm::vec3 local_proximity; // local-space distance fallback for quadrics
 };
 
 // Stores accumulated contact impulses from the previous frame, keyed by
-// body_id. Only contacts with the same child_id are candidates. Matching
-// priority: (1) exact vertex_id, (2) proximity on a_pos_local.
+// entity_id. Only contacts with the same child_id are candidates. Matching
+// priority: (1) exact feature_id, (2) proximity on local_proximity.
+//
+// Flat buffer sorted by entity_id: clear() keeps capacity, so there are no
+// per-frame allocations once the contact count has peaked.
 class ContactCache {
-  std::unordered_map<uint64_t, std::vector<CachedImpulse>> cache;
+  std::vector<ImpulseCache> entries;
 
   // Proximity threshold used only when exact vertex_id match fails.
   static constexpr float MATCH_THRESHOLD_SQ = 0.04f; // (0.2 m)^2
