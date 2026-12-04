@@ -5,8 +5,11 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 
 namespace constant {
@@ -715,18 +718,20 @@ glm::vec3 Sphere::base_support(glm::vec3 dir) const {
   return dir * (radius / len);
 }
 
-void Sphere::generate_sphere(int rings, int slices, float radius) {
+// Cached render surface
+std::shared_ptr<const RenderMesh>
+Sphere::get_sphere_surface(int rings, int slices, float radius) {
   using namespace mesh;
-  assert_mutable();
 
-  if (rings < 2 || slices < 3 || radius <= 0.0f) {
-    throw std::invalid_argument("Sphere: invalid parameters (rings " +
-                                std::to_string(rings) + ", slices " +
-                                std::to_string(slices) + ", radius " +
-                                std::to_string(radius) + ")");
+  static std::map<std::tuple<int, int, float>,
+                  std::shared_ptr<const RenderMesh>>
+      cache;
+
+  const auto key = std::make_tuple(rings, slices, radius);
+  auto hit = cache.find(key);
+  if (hit != cache.end()) {
+    return hit->second;
   }
-
-  this->radius = radius;
 
   const int width = slices + 1;
   std::vector<RenderVertex> vertices(static_cast<size_t>(rings + 1) * width);
@@ -768,8 +773,24 @@ void Sphere::generate_sphere(int rings, int slices, float radius) {
     }
   }
 
-  base_surface = std::make_shared<const RenderMesh>(
+  auto cached = std::make_shared<const RenderMesh>(
       RenderMesh{std::move(vertices), std::move(indices)});
+  cache.emplace(key, cached);
+  return cached;
+}
+
+void Sphere::generate_sphere(int rings, int slices, float radius) {
+  assert_mutable();
+
+  if (rings < 2 || slices < 3 || radius <= 0.0f) {
+    throw std::invalid_argument("Sphere: invalid parameters (rings " +
+                                std::to_string(rings) + ", slices " +
+                                std::to_string(slices) + ", radius " +
+                                std::to_string(radius) + ")");
+  }
+
+  base_surface = get_sphere_surface(rings, slices, radius);
+  this->radius = radius;
 }
 
 Frustum::Frustum(float r_bot, float r_top, float half_height) {
@@ -954,7 +975,6 @@ MassProperties Frustum::compute_mass_properties(float density) const {
 */
 void Frustum::generate_frustum(int slices, float r_bottom, float r_top,
                                float half_height) {
-  using namespace mesh;
   assert_mutable();
 
   if (slices < min_slices) {
@@ -973,9 +993,27 @@ void Frustum::generate_frustum(int slices, float r_bottom, float r_top,
                                 std::to_string(half_height) + ")");
   }
 
+  base_surface = get_frustum_surface(slices, r_bottom, r_top, half_height);
   this->r_bot = r_bottom;
   this->r_top = r_top;
   this->half_height = half_height;
+}
+
+// Cached render surface
+std::shared_ptr<const RenderMesh>
+Frustum::get_frustum_surface(int slices, float r_bottom, float r_top,
+                             float half_height) {
+  using namespace mesh;
+
+  static std::map<std::tuple<int, float, float, float>,
+                  std::shared_ptr<const RenderMesh>>
+      cache;
+
+  const auto key = std::make_tuple(slices, r_bottom, r_top, half_height);
+  auto hit = cache.find(key);
+  if (hit != cache.end()) {
+    return hit->second;
+  }
 
   const int width = slices + 1;
   std::vector<RenderVertex> vertices(static_cast<size_t>(2 * width));
@@ -1054,8 +1092,10 @@ void Frustum::generate_frustum(int slices, float r_bottom, float r_top,
     }
   }
 
-  base_surface = std::make_shared<const RenderMesh>(
+  auto cached = std::make_shared<const RenderMesh>(
       RenderMesh{std::move(vertices), std::move(indices)});
+  cache.emplace(key, cached);
+  return cached;
 }
 
 Capsule::Capsule(float radius, float half_height) {
@@ -1208,26 +1248,21 @@ MassProperties Capsule::compute_mass_properties(float density) const {
                         .inv_inertia_tensor = glm::inverse(inertia)};
 }
 
-/*
- Cylindrical band between two equators, plus a hemisphere fanning out to a pole
- at each end. No flat caps, fully smooth. radius + half_height == 1 keeps it
- within [-1, 1].
-*/
-void Capsule::generate_capsule(int cap_rings, int slices, float radius,
-                               float half_height) {
+// Cached render surface
+std::shared_ptr<const RenderMesh>
+Capsule::get_capsule_surface(int cap_rings, int slices, float radius,
+                             float half_height) {
   using namespace mesh;
-  assert_mutable();
 
-  if (cap_rings < 1 || slices < 3 || radius <= 0.0f || half_height < 0.0f) {
-    throw std::invalid_argument("Capsule: invalid parameters (cap_rings " +
-                                std::to_string(cap_rings) + ", slices " +
-                                std::to_string(slices) + ", radius " +
-                                std::to_string(radius) + ", half_height " +
-                                std::to_string(half_height) + ")");
+  static std::map<std::tuple<int, int, float, float>,
+                  std::shared_ptr<const RenderMesh>>
+      cache;
+
+  const auto key = std::make_tuple(cap_rings, slices, radius, half_height);
+  auto hit = cache.find(key);
+  if (hit != cache.end()) {
+    return hit->second;
   }
-
-  this->radius = radius;
-  this->half_height = half_height;
 
   const int width = slices + 1;
   const int rows_per_hemi = cap_rings + 1;
@@ -1292,6 +1327,30 @@ void Capsule::generate_capsule(int cap_rings, int slices, float radius,
     }
   }
 
-  base_surface = std::make_shared<const RenderMesh>(
+  auto cached = std::make_shared<const RenderMesh>(
       RenderMesh{std::move(vertices), std::move(indices)});
+  cache.emplace(key, cached);
+  return cached;
+}
+
+/*
+ Cylindrical band between two equators, plus a hemisphere fanning out to a pole
+ at each end. No flat caps, fully smooth. radius + half_height == 1 keeps it
+ within [-1, 1].
+*/
+void Capsule::generate_capsule(int cap_rings, int slices, float radius,
+                               float half_height) {
+  assert_mutable();
+
+  if (cap_rings < 1 || slices < 3 || radius <= 0.0f || half_height < 0.0f) {
+    throw std::invalid_argument("Capsule: invalid parameters (cap_rings " +
+                                std::to_string(cap_rings) + ", slices " +
+                                std::to_string(slices) + ", radius " +
+                                std::to_string(radius) + ", half_height " +
+                                std::to_string(half_height) + ")");
+  }
+
+  base_surface = get_capsule_surface(cap_rings, slices, radius, half_height);
+  this->radius = radius;
+  this->half_height = half_height;
 }

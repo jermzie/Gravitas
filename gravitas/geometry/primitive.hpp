@@ -143,6 +143,9 @@ class Sphere : public Primitive {
 private:
   float radius = 1.0f;
 
+  static std::shared_ptr<const RenderMesh>
+  get_sphere_surface(int rings, int slices, float radius);
+
 protected:
   virtual AABB base_aabb() const override {
     return AABB(glm::vec3(-radius), glm::vec3(radius));
@@ -154,6 +157,9 @@ public:
   Sphere() { generate_sphere(); }
   Sphere(float radius);
 
+  // hardcoded model definitions
+  void generate_sphere(int rings = 16, int slices = 32, float radius = 1.0f);
+
   // uniform scale only - non-uniform transforms sphere into an ellipsoid
   virtual Primitive &scale(glm::vec3 factor) override;
 
@@ -161,9 +167,6 @@ public:
   virtual MassProperties compute_mass_properties(float density) const override;
 
   float get_radius() const { return radius; }
-
-  // hardcoded model definitions
-  void generate_sphere(int rings = 16, int slices = 32, float radius = 1.0f);
 };
 
 // frustum defines both cone (r_top == 0) and cylinder (r_top == r_bot)
@@ -174,6 +177,10 @@ private:
   float half_height = 1.0f;
 
   static constexpr int min_slices = 16;
+
+  static std::shared_ptr<const RenderMesh>
+  get_frustum_surface(int slices, float r_bottom, float r_top,
+                      float half_height);
 
 protected:
   virtual AABB base_aabb() const override {
@@ -188,8 +195,8 @@ public:
   Frustum() { generate_frustum(); }
   Frustum(float r_bot, float r_top, float half_height);
 
-  // radial scale must be uniform (x == z) - otherwise the cross-section becomes
-  // an ellipse; y is free and just stretches the height
+  // radial scale must be uniform (x == z) - otherwise the cross-section
+  // becomes an ellipse; y is free and just stretches the height
   virtual Primitive &scale(glm::vec3 factor) override;
 
   virtual PrimitiveType get_type() const override { return FRUSTUM; }
@@ -210,6 +217,10 @@ private:
   float radius = 0.5f;
   float half_height = 0.5f; // of cylindrical section, excluding caps
 
+  static std::shared_ptr<const RenderMesh>
+  get_capsule_surface(int cap_rings, int slices, float radius,
+                      float half_height);
+
 protected:
   virtual AABB base_aabb() const override {
     float y_max = half_height + radius;
@@ -223,8 +234,8 @@ public:
   Capsule() { generate_capsule(); }
   Capsule(float radius, float half_height);
 
-  // uniform radial scale (x == z) - otherwise cross-section becomes an ellipse
-  // y stretches the cylinder and turns the caps into half-spheroids
+  // uniform radial scale (x == z) - otherwise cross-section becomes an
+  // ellipse y stretches the cylinder and turns the caps into half-spheroids
   virtual Primitive &scale(glm::vec3 factor) override;
 
   virtual PrimitiveType get_type() const override { return CAPSULE; }
